@@ -56,10 +56,23 @@ import multiprocessing
 from pathlib import Path
 from tqdm import tqdm
 
-# Add project root and this package to path so imports work from any cwd
 _eval_dir = Path(__file__).resolve().parent
 _project_root = _eval_dir.parent
+_utils_file = _project_root / "utils" / "general_utils.py"
+
+if not _utils_file.is_file():
+    raise FileNotFoundError(f"Expected project utility file at {_utils_file}")
+
+# Make the repo root visible to this process and any child processes.
 sys.path.insert(0, str(_project_root))
+_existing = os.environ.get("PYTHONPATH")
+os.environ["PYTHONPATH"] = (
+    str(_project_root) if not _existing
+    else str(_project_root) + os.pathsep + _existing
+)
+
+print(f"Import root: {_project_root}", flush=True)
+print(f"Utility file exists: {_utils_file.is_file()}", flush=True)
 
 from utils.general_utils import set_seed
 from c5_task_evaluation.methods.retrieval_augmented_models import NoRetrieval, SingleRetrieval, ReAct_Model, SelfAsk_Model, SearchO1_Model, ReSearch_Model, SearchR1_Model, StepSearch_Model
