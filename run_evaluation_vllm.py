@@ -74,6 +74,38 @@ os.environ["PYTHONPATH"] = (
 print(f"Import root: {_project_root}", flush=True)
 print(f"Utility file exists: {_utils_file.is_file()}", flush=True)
 
+import importlib.util
+
+root = Path(__file__).resolve().parent.parent
+utility = root / "utils" / "general_utils.py"
+
+print("Python executable:", sys.executable, flush=True)
+print("Working directory:", Path.cwd(), flush=True)
+print("Script:", Path(__file__).resolve(), flush=True)
+print("Project root:", root, flush=True)
+print("Utility exists:", utility.is_file(), flush=True)
+print("sys.path[0:5]:", sys.path[:5], flush=True)
+
+# Check whether another package named "utils" is being resolved.
+try:
+    spec = importlib.util.find_spec("utils")
+    print("utils spec:", spec, flush=True)
+    if spec is not None:
+        print("utils origin:", spec.origin, flush=True)
+        print("utils paths:", spec.submodule_search_locations, flush=True)
+except Exception as exc:
+    print("utils lookup failed:", repr(exc), flush=True)
+
+print("PID:", os.getpid(), flush=True)
+print("PYTHONPATH:", os.environ.get("PYTHONPATH"), flush=True)
+print("Python:", sys.executable, flush=True)
+print("Repo root on path:", any(
+    Path(p or ".").resolve()
+    == Path("/vol/csedu-nobackup/course/I00041_informationretrieval/users/khoogen/Project/total-recall-qa").resolve()
+    for p in sys.path
+), flush=True)
+
+
 from utils.general_utils import set_seed
 from c5_task_evaluation.methods.retrieval_augmented_models import NoRetrieval, SingleRetrieval, ReAct_Model, SelfAsk_Model, SearchO1_Model, ReSearch_Model, SearchR1_Model, StepSearch_Model
 from c5_task_evaluation.metrics.generation_eval_metrics import (

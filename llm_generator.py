@@ -105,12 +105,12 @@ class LLMGenerator_vllm:
 
         self.llm = LLM(
             model=model_name_or_path,
-            dtype="bfloat16",
+            dtype="float16",
             quantization=getattr(args, "vllm_quantization", "bitsandbytes"),
             gpu_memory_utilization=getattr(args, "gpu_memory_utilization", 0.85),
             max_model_len=getattr(args, "max_model_len", 4096),
             enforce_eager=True,
-        )
+        ) # only float16 is supported on the cluster, not bfloat16
         self.tokenizer = self.llm.get_tokenizer()
         self.default_max_tokens = getattr(args, "max_new_tokens", 1024)
 
