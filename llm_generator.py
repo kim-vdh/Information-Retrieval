@@ -97,32 +97,16 @@ class LLMGenerator_hf_local:
         
         return output_text, output_
 
-
 class LLMGenerator_vllm:
     def __init__(self, model_name_or_path, args):
-        from vllm import LLM, SamplingParams  # lazy import, so HF-only setups still work
-        self.SamplingParams = SamplingParams
+        from openai import OpenAI
 
-        self.llm = LLM(
-            model=model_name_or_path,
-            dtype="float16",
-            quantization=getattr(args, "vllm_quantization", "bitsandbytes"),
-            gpu_memory_utilization=getattr(args, "gpu_memory_utilization", 0.85),
-            max_model_len=getattr(args, "max_model_len", 4096),
-            enforce_eager=True,
-        ) # only float16 is supported on the cluster, not bfloat16
-        self.tokenizer = self.llm.get_tokenizer()
+        self.model_name = model_name_or_path
+        base_url = os.getenv("VLLM_BASE_URL", "http://127.0.0.1:8000/v1")
+        self.client = OpenAI(base_url=base_url, api_key="EMPTY")
         self.default_max_tokens = getattr(args, "max_new_tokens", 1024)
 
-        # Same EOS handling as the HF class: list, not set
-        self.curr_eos = []
-        if self.tokenizer.eos_token_id is not None:
-            self.curr_eos.append(self.tokenizer.eos_token_id)
-        im_end = self.tokenizer.convert_tokens_to_ids("<|im_end|>")
-        if im_end is not None and im_end != self.tokenizer.unk_token_id and im_end not in self.curr_eos:
-            self.curr_eos.append(im_end)
-
-        # SearchO1 stop strings, matching the HF version
+        # SearchO1 stop strings, same as the local version
         self.searcho1_stopping_criteria = [
             "<|end_search_query|>", " <|end_search_query|>", "<|end_search_query|>\n", " <|end_search_query|>\n",
             "<|end_search_query|>\n\n", " <|end_search_query|>\n\n",
@@ -131,13 +115,16 @@ class LLMGenerator_vllm:
         ]
 
     def generate(self, messages, stopping_criteria=None, temperature=0.7, max_new_tokens=None, do_sample=True):
-        stop = self.searcho1_stopping_criteria if stopping_criteria is not None else None
-        params = self.SamplingParams(
-            temperature=temperature if do_sample else 0.0,
-            max_tokens=max_new_tokens or self.default_max_tokens,
-            stop=stop,
-            include_stop_str_in_output=True,
-        )
-        out = self.llm.chat(messages, params, use_tqdm=False)[0].outputs[0]
-        token_tensor = torch.tensor(list(out.token_ids), dtype=torch.long)
-        return out.text, token_tensor
+        kwargs = {
+            "model": self.model_name,
+            "messages": messages,
+            "temperature": temperature if do_sample else 0.0,
+            "max_tokens": max_new_tokens or self.default_max_tokens,
+            "extra_body": {"include_stop_str_in_output": True},
+        }
+        if stopping_criteria is not None:
+            kwargs["stop"] = self.searcho1_stopping_criteria
+
+        completion = self.client.chat.completions.create(**kwargs)
+        output_text = completion.choices[0].message.content
+        return output_text, None

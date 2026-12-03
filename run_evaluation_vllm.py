@@ -56,55 +56,10 @@ import multiprocessing
 from pathlib import Path
 from tqdm import tqdm
 
+# Add project root and this package to path so imports work from any cwd
 _eval_dir = Path(__file__).resolve().parent
 _project_root = _eval_dir.parent
-_utils_file = _project_root / "utils" / "general_utils.py"
-
-if not _utils_file.is_file():
-    raise FileNotFoundError(f"Expected project utility file at {_utils_file}")
-
-# Make the repo root visible to this process and any child processes.
 sys.path.insert(0, str(_project_root))
-_existing = os.environ.get("PYTHONPATH")
-os.environ["PYTHONPATH"] = (
-    str(_project_root) if not _existing
-    else str(_project_root) + os.pathsep + _existing
-)
-
-print(f"Import root: {_project_root}", flush=True)
-print(f"Utility file exists: {_utils_file.is_file()}", flush=True)
-
-import importlib.util
-
-root = Path(__file__).resolve().parent.parent
-utility = root / "utils" / "general_utils.py"
-
-print("Python executable:", sys.executable, flush=True)
-print("Working directory:", Path.cwd(), flush=True)
-print("Script:", Path(__file__).resolve(), flush=True)
-print("Project root:", root, flush=True)
-print("Utility exists:", utility.is_file(), flush=True)
-print("sys.path[0:5]:", sys.path[:5], flush=True)
-
-# Check whether another package named "utils" is being resolved.
-try:
-    spec = importlib.util.find_spec("utils")
-    print("utils spec:", spec, flush=True)
-    if spec is not None:
-        print("utils origin:", spec.origin, flush=True)
-        print("utils paths:", spec.submodule_search_locations, flush=True)
-except Exception as exc:
-    print("utils lookup failed:", repr(exc), flush=True)
-
-print("PID:", os.getpid(), flush=True)
-print("PYTHONPATH:", os.environ.get("PYTHONPATH"), flush=True)
-print("Python:", sys.executable, flush=True)
-print("Repo root on path:", any(
-    Path(p or ".").resolve()
-    == Path("/vol/csedu-nobackup/course/I00041_informationretrieval/users/khoogen/Project/total-recall-qa").resolve()
-    for p in sys.path
-), flush=True)
-
 
 from utils.general_utils import set_seed
 from c5_task_evaluation.methods.retrieval_augmented_models import NoRetrieval, SingleRetrieval, ReAct_Model, SelfAsk_Model, SearchO1_Model, ReSearch_Model, SearchR1_Model, StepSearch_Model
@@ -1265,17 +1220,26 @@ def main():
     # Set model_name_or_path for compatibility
     args.model_name_or_path = args.model
 
-    # Deep research: research/search_r1/step_search use fixed HF models (downloaded from HF); self_ask/react/search_o1 use --model
+      # Deep research: research/search_r1/step_search use fixed HF models (served by the vLLM server); self_ask/react/search_o1 use --model
     DEEP_RESEARCH_HF_MODELS = {
         "research": "gentrl/ReSearch-Qwen-7B-Instruct",
         "search_r1": "PeterJinGo/SearchR1-nq_hotpotqa_train-qwen2.5-7b-em-ppo-v0.3",
         "step_search": "Zill1/StepSearch-7B-Instruct",
     }
+    API_MODELS = ["openai/gpt-4o", "openai/gpt-5.2", "anthropic/claude-sonnet-4.5", "deepseek/deepseek-v3.2", "qwen/qwen3-235b-a22b"]
     if args.pipeline == 'generation' and args.generation_method == 'deep_research':
         dm = args.deep_research_model
         if dm in DEEP_RESEARCH_HF_MODELS:
             args.model_name_or_path = DEEP_RESEARCH_HF_MODELS[dm]
-            args.model_source = 'vllm'
+
+    # Model source: HF deep-research models and local models go to the vLLM server; API models use the API client
+    if args.pipeline == 'generation' and args.generation_method == 'deep_research' and args.deep_research_model in DEEP_RESEARCH_HF_MODELS:
+        args.model_source = 'vllm'
+    elif args.model in API_MODELS:
+        args.model_source = 'api'
+    else:
+        args.model_source = 'vllm'
+
 
     # Set generation_model for compatibility with model classes (no_retrieval, single_retrieval, or deep_research model name)
     if args.pipeline == 'generation':
@@ -1293,12 +1257,18 @@ def main():
     if args.pipeline == 'retrieval':
         args.retrieval_topk = max(args.retrieval_eval_ks)
 
-    # Set model source (only if not already set by deep_research HF override above)
-    if not (args.pipeline == 'generation' and args.generation_method == 'deep_research' and args.deep_research_model in DEEP_RESEARCH_HF_MODELS):
-        if args.model_name_or_path in ["openai/gpt-4o", "openai/gpt-5.2", "anthropic/claude-sonnet-4.5", "deepseek/deepseek-v3.2", "qwen/qwen3-235b-a22b"]:
-            args.model_source = 'api'
-        else:
-            args.model_source = 'vllm'
+    # Set model source consistently: # THIS PART IS CHANGED (It loaded a second LLM in memory...)
+    # local models use the vLLM server; API models use the API client.
+    if (
+        args.pipeline == 'generation'
+        and args.generation_method == 'deep_research'
+        and args.deep_research_model in DEEP_RESEARCH_HF_MODELS
+    ):
+        args.model_source = 'vllm'
+    elif args.model in API_MODELS:
+        args.model_source = 'api'
+    else:
+        args.model_source = 'vllm'
 
     # Set device and device_ids for multi-GPU (auto-detect all GPUs when --devices not given)
     if getattr(args, 'devices', None):

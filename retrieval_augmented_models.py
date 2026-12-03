@@ -8,8 +8,8 @@ import transformers
 from bs4 import BeautifulSoup
 
 from utils.general_utils import passages2string
-from c5_task_evaluation.src.llm_generator import LLMGenerator_api, LLMGenerator_hf_local, LLMGenerator_vllm, StopOnSequence
-from c5_task_evaluation.src.retrieval_models_local import BM25Retriever, RerankRetriever, DenseRetriever, OracleRetriever, PrecomputedRetriever
+from c5_task_evaluation.src.llm_generator import LLMGenerator_api, LLMGenerator_hf_local, StopOnSequence, LLMGenerator_vllm
+from c5_task_evaluation.src.retrieval_models_local import BM25Retriever, RerankRetriever, DenseRetriever, OracleRetriever, PrecomputedRetriever, SPLADERetriever
 from c5_task_evaluation.prompts.prompt_templetes import (
     SYSTEM_PROMPT_NO_RETRIEVAL,
     SYSTEM_PROMPT_SINGLE_RETRIEVAL,
@@ -51,6 +51,8 @@ class BasicRAG:
                 self.retriever = RerankRetriever(args)
             elif args.retriever_name in ['contriever', 'dpr', 'e5', 'bge']:
                 self.retriever = DenseRetriever(args)
+            elif args.retriever_name == "spladepp":
+                self.retriever = SPLADERetriever(args)
             elif args.retriever_name == 'oracle':
                 qrels = getattr(args, 'qrels', None)
                 if not qrels:
