@@ -97,8 +97,10 @@ class LLMGenerator_hf_local:
         
         return output_text, output_
 
+
 class LLMGenerator_vllm:
     def __init__(self, model_name_or_path, args):
+        import os
         from openai import OpenAI
 
         self.model_name = model_name_or_path
@@ -106,25 +108,113 @@ class LLMGenerator_vllm:
         self.client = OpenAI(base_url=base_url, api_key="EMPTY")
         self.default_max_tokens = getattr(args, "max_new_tokens", 1024)
 
-        # SearchO1 stop strings, same as the local version
+        # Qwen2.5 EOS token IDs (same as the HF implementation)
+        self.curr_eos = [151645, 151643]
+
+        # ReSearch, SearchR1, StepSearch
+        self.rar_stopping_criteria = [
+            "</search>", " </search>", "</search>\n",
+            " </search>\n", "</search>\n\n", " </search>\n\n",
+        ]
+
+        self.rar_answer_stopping_criteria = [
+            "</answer>", " </answer>", "</answer>\n",
+            " </answer>\n", "</answer>\n\n", " </answer>\n\n",
+        ]
+
+        # SearchO1
         self.searcho1_stopping_criteria = [
-            "<|end_search_query|>", " <|end_search_query|>", "<|end_search_query|>\n", " <|end_search_query|>\n",
+            "<|end_search_query|>", " <|end_search_query|>",
+            "<|end_search_query|>\n", " <|end_search_query|>\n",
             "<|end_search_query|>\n\n", " <|end_search_query|>\n\n",
-            "<|end_search_result|>", " <|end_search_result|>", "<|end_search_result|>\n", " <|end_search_result|>\n",
+        ]
+
+        self.searcho1_res_sequences = [
+            "<|end_search_result|>", " <|end_search_result|>",
+            "<|end_search_result|>\n", " <|end_search_result|>\n",
             "<|end_search_result|>\n\n", " <|end_search_result|>\n\n",
         ]
 
-    def generate(self, messages, stopping_criteria=None, temperature=0.7, max_new_tokens=None, do_sample=True):
+        # SelfAsk
+        self.selfask_stopping_criteria = [
+            "Context:", "#", "Intermediate answer:",
+            "Intermediate answer: ", "\nIntermediate answer:",
+        ]
+
+    def _get_stop_strings(self, stopping_criteria):
+        if stopping_criteria is None:
+            return None
+
+        if stopping_criteria is self.searcho1_stopping_criteria:
+            return ["<|end_search_query|>"]
+
+        if stopping_criteria is self.rar_stopping_criteria:
+            return ["</search>"]
+
+        if stopping_criteria is self.rar_answer_stopping_criteria:
+            return ["</answer>"]
+
+        if stopping_criteria is self.selfask_stopping_criteria:
+            return ["Context:", "Intermediate answer:", "#"]
+
+        if stopping_criteria is self.searcho1_res_sequences:
+            return ["<|end_search_result|>"]
+
+        if isinstance(stopping_criteria, (list, tuple)):
+            if any("<|end_search_query|>" in s for s in stopping_criteria):
+                return ["<|end_search_query|>"]
+            if any("<|end_search_result|>" in s for s in stopping_criteria):
+                return ["<|end_search_result|>"]
+            if any("</answer>" in s for s in stopping_criteria):
+                return ["</answer>"]
+            if any("</search>" in s for s in stopping_criteria):
+                return ["</search>"]
+            if any("Intermediate answer:" in s for s in stopping_criteria):
+                return ["Context:", "Intermediate answer:", "#"]
+
+        return None
+
+    def generate(
+        self,
+        messages,
+        stopping_criteria=None,
+        max_new_tokens=1024,
+        do_sample=True,
+        temperature=0.7,
+    ):
+        import torch
+
         kwargs = {
             "model": self.model_name,
             "messages": messages,
             "temperature": temperature if do_sample else 0.0,
             "max_tokens": max_new_tokens or self.default_max_tokens,
-            "extra_body": {"include_stop_str_in_output": True},
+            "extra_body": {
+                "include_stop_str_in_output": True,
+                "return_token_ids": True,
+            },
         }
-        if stopping_criteria is not None:
-            kwargs["stop"] = self.searcho1_stopping_criteria
+
+        stop_strings = self._get_stop_strings(stopping_criteria)
+        if stop_strings:
+            kwargs["stop"] = stop_strings
 
         completion = self.client.chat.completions.create(**kwargs)
-        output_text = completion.choices[0].message.content
-        return output_text, None
+
+        choice = completion.choices[0]
+        output_text = choice.message.content or ""
+
+        # Read actual token IDs returned by the vLLM server.
+        token_ids = getattr(choice, "token_ids", None)
+
+        if not token_ids:
+            raise RuntimeError(
+                "The vLLM response did not contain token_ids. "
+                "The server must support return_token_ids=True for this "
+                "endpoint. No token IDs were fabricated from the text."
+            )
+
+        output_ = torch.tensor(token_ids, dtype=torch.long)
+
+        return output_text, output_
+
