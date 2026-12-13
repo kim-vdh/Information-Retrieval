@@ -1,5 +1,6 @@
 import os
 import sys
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
 import re
 import torch
@@ -8,8 +9,10 @@ import transformers
 from bs4 import BeautifulSoup
 
 from utils.general_utils import passages2string
-from c5_task_evaluation.src.llm_generator import LLMGenerator_api, LLMGenerator_hf_local, StopOnSequence, LLMGenerator_vllm
-from c5_task_evaluation.src.retrieval_models_local import BM25Retriever, RerankRetriever, DenseRetriever, OracleRetriever, PrecomputedRetriever, SPLADERetriever
+from c5_task_evaluation.src.llm_generator import LLMGenerator_api, LLMGenerator_hf_local, StopOnSequence, \
+    LLMGenerator_vllm
+from c5_task_evaluation.src.retrieval_models_local import BM25Retriever, RerankRetriever, DenseRetriever, \
+    OracleRetriever, PrecomputedRetriever, SPLADERetriever
 from c5_task_evaluation.prompts.prompt_templetes import (
     SYSTEM_PROMPT_NO_RETRIEVAL,
     SYSTEM_PROMPT_SINGLE_RETRIEVAL,
@@ -23,24 +26,27 @@ from c5_task_evaluation.prompts.prompt_templetes import (
     get_webpage_to_reasonchain_instruction
 )
 
+
 # Full code credits to the github repo used for information retrieval.
 class BasicRAG:
     def __init__(self, device, args):
         self.args = args
-        
+
         # --- Generators
         if args.model_source == 'api':
             self.generator = LLMGenerator_api(args.model_name_or_path)
         elif args.model_source == 'vllm':
             self.generator = LLMGenerator_vllm(args.model_name_or_path, args)
         elif args.model_source == 'hf_local':
-            backbone_model = transformers.AutoModelForCausalLM.from_pretrained(args.model_name_or_path, dtype=torch.bfloat16).to(device) # attn_implementation="eager"
+            backbone_model = transformers.AutoModelForCausalLM.from_pretrained(args.model_name_or_path,
+                                                                               dtype=torch.bfloat16).to(
+                device)  # attn_implementation="eager"
             backbone_tokenizer = transformers.AutoTokenizer.from_pretrained(args.model_name_or_path)
             self.generator = LLMGenerator_hf_local(backbone_model, backbone_tokenizer, device, args)
         else:
             raise NotImplementedError
-        
-        # --- Retrievers 
+
+        # --- Retrievers
         if args.generation_model != "no_retrieval":
             precomputed_path = getattr(args, 'precomputed_retrieval_path', None)
             if precomputed_path:
@@ -60,7 +66,7 @@ class BasicRAG:
                 self.retriever = OracleRetriever(args, qrels)
 
     # --- Information Extraction Functions
-    def get_unique_docs(self, docs_lst:list):
+    def get_unique_docs(self, docs_lst: list):
         return list({doc['id']: doc for doc in docs_lst}.values())
 
     def _search_for_step(self, query, qid=None):
@@ -79,8 +85,8 @@ class BasicRAG:
             return [], []
         ranked_list = list(zip(docs, scores))
         docs_for_llm = docs[:topk]
-        return docs_for_llm, ranked_list 
-    
+        return docs_for_llm, ranked_list
+
     def get_think(self, text):
         pattern = re.compile(r"<think>(.*?)</think>", re.DOTALL)
         matches = pattern.findall(text)
@@ -96,11 +102,12 @@ class BasicRAG:
         matches = pattern.findall(text)
         return matches[0] if matches else None
 
+
 class NoRetrieval(BasicRAG):
     def __init__(self, device, args):
         super().__init__(device, args)
         self.user_prompt_template = "Question: {user_query}"
-    
+
     def inference(self, question, generation_temp=0.7):
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT_NO_RETRIEVAL},
@@ -110,14 +117,15 @@ class NoRetrieval(BasicRAG):
         reasoning = self.get_think(output_text)
         prediction = self.get_answer(output_text)
         reasoning_path = [{'think': reasoning, 'prediction': prediction}]
-        
+
         return reasoning_path, prediction
+
 
 class SingleRetrieval(BasicRAG):
     def __init__(self, device, args):
         super().__init__(device, args)
         self.user_prompt_template = "<information>{documents}</information>\n\nQuestion: {user_query}"
-    
+
     def inference(self, question, generation_temp=0.7, qid=None):
         search_docs = self.retriever.search(question, qid=qid)
         messages = [
@@ -134,31 +142,32 @@ class SingleRetrieval(BasicRAG):
             {'think': '', 'search_query': '', 'docs': search_docs},
             {'think': reasoning, 'prediction': prediction}
         ]
-        
+
         return reasoning_path, prediction
+
 
 class ReSearch_Model(BasicRAG):
     def __init__(self, device, args):
         super().__init__(device, args)
         self.curr_step_template = '\n{output_text}<result>{search_results}</result>\n'
         self.answer_template = '<answer> \boxed{answer} </answer>'
-    
+
     def get_query(self, text):
         pattern = re.compile(r"<search>\s*search query:\s*(.*?)\s*</search>", re.DOTALL)
         matches = pattern.findall(text)
         return matches[0] if matches else None
-    
+
     def get_boxed_answer(self, text: str) -> str:
         match = re.search(r"\\boxed\{(.*?)\}", text)
-        return match.group(1).strip() if match else None   
-    
+        return match.group(1).strip() if match else None
+
     def inference(self, question, generation_temp=0.7, qid=None):
         input_prompt = question
         messages = [
             {'role': 'system', 'content': SYSTEM_PROMPT_RESEARCH_INST},
             {'role': 'user', 'content': input_prompt}
         ]
-        
+
         reasoning_path = []
         for step_idx in range(self.args.max_iter):
             output_text, output_ = self.generator.generate(
@@ -185,22 +194,23 @@ class ReSearch_Model(BasicRAG):
                 {'role': 'system', 'content': SYSTEM_PROMPT_RESEARCH_INST},
                 {'role': 'user', 'content': input_prompt}
             ]
-        
+
         one_step_think = self.get_think(output_text)
         prediction = self.get_boxed_answer(output_text)
         reasoning_path.append({'think': one_step_think, 'prediction': prediction})
-            
+
         return reasoning_path, prediction
+
 
 class SearchR1_Model(BasicRAG):
     def __init__(self, device, args):
         super().__init__(device, args)
         self.curr_step_template = '\n\n{output_text}<information>{search_results}</information>\n\n'
-        
+
     def inference(self, question, generation_temp=0.7, qid=None):
         input_prompt = PROMPT_SEARCHR1.format(question=question)
         messages = [{"role": "user", "content": input_prompt}]
-        
+
         reasoning_path = []
         for step_idx in range(self.args.max_iter):
             output_text, output_ = self.generator.generate(
@@ -210,7 +220,7 @@ class SearchR1_Model(BasicRAG):
             )
             if output_[-1].item() in self.generator.curr_eos:
                 break
-        
+
             tmp_query = self.get_query(output_text)
             if tmp_query:
                 search_docs, ranked_list = self._search_for_step(tmp_query, qid=qid)
@@ -228,18 +238,19 @@ class SearchR1_Model(BasicRAG):
         one_step_think = self.get_think(output_text)
         prediction = self.get_answer(output_text)
         reasoning_path.append({'think': one_step_think, 'prediction': prediction})
-            
+
         return reasoning_path, prediction
+
 
 class StepSearch_Model(BasicRAG):
     def __init__(self, device, args):
         super().__init__(device, args)
         self.curr_step_template = '\n\n{output_text}<information>{search_results}</information>\n\n'
-    
+
     def inference(self, question, generation_temp=0.7, qid=None):
         input_prompt = PROMPT_STEPSEARCH.format(question=question)
         messages = [{"role": "user", "content": input_prompt}]
-        
+
         reasoning_path = []
         for step_idx in range(self.args.max_iter):
             output_text, output_ = self.generator.generate(
@@ -249,7 +260,7 @@ class StepSearch_Model(BasicRAG):
             )
             if output_[-1].item() in self.generator.curr_eos:
                 break
-        
+
             tmp_query = self.get_query(output_text)
             if tmp_query:
                 search_docs, ranked_list = self._search_for_step(tmp_query, qid=qid)
@@ -267,8 +278,9 @@ class StepSearch_Model(BasicRAG):
         one_step_think = self.get_think(output_text)
         prediction = self.get_answer(output_text)
         reasoning_path.append({'think': one_step_think, 'prediction': prediction})
-            
+
         return reasoning_path, prediction
+
 
 class ReAct_Model(BasicRAG):
     # Ref: https://github.com/ysymyth/ReAct/blob/master/hotpotqa.ipynb
@@ -278,7 +290,7 @@ class ReAct_Model(BasicRAG):
         self.answer_template = '{answer}'
         self.pattern_action = r"^(\w+)\[(.+?)\]$"
         self.current_step_template = 'Thought {iter_num}: {think}\nAction {iter_num}: {action_text}\nObservation {iter_num}: {observation}\n'
-        
+
         self.examples = {
             "webthink_simple6": [
                 {
@@ -347,7 +359,7 @@ class ReAct_Model(BasicRAG):
                             "Action": 'Finish[The Saimaa Gesture]',
                         },
                     ]
-                    
+
                 },
                 {
                     "question": 'What profession does Nicholas Ray and Elia Kazan have in common?',
@@ -413,7 +425,7 @@ class ReAct_Model(BasicRAG):
             self.examples_text += f"Question: {example['question']}\n"
             for step_i, think_step in enumerate(example['steps']):
                 for step_key, step_val in think_step.items():
-                    self.examples_text += f"{step_key} {step_i+1}: {step_val}\n"
+                    self.examples_text += f"{step_key} {step_i + 1}: {step_val}\n"
             self.examples_text += "\n"
 
     def generate_stopping_criteria(self, sequences):
@@ -457,7 +469,7 @@ class ReAct_Model(BasicRAG):
         else:
             # print("Action text does not match the expected template.")
             action_type, action_entity = '', ''
-        
+
         return action_type, action_entity
 
     # For search action
@@ -494,9 +506,9 @@ class ReAct_Model(BasicRAG):
             title = content.split("\n")[0]
             text = "\n".join(content.split("\n")[1:])
             self.page += text
-        
+
         self.lookup_keyword = self.lookup_list = self.lookup_cnt = None
-        
+
         return search_docs, ranked_list
 
     # For lookup action
@@ -519,12 +531,12 @@ class ReAct_Model(BasicRAG):
 
     def get_observation(self, action_text):
         done, docs, ranked_list, obs = False, None, None, None
-        
+
         action_type, action_entity = self.extract_action_type_entity(action_text)
         if action_type == 'search':
             docs, ranked_list = self.retriever_search(action_entity)
             obs = passages2string(docs)
-        elif action_type =='lookup':
+        elif action_type == 'lookup':
             keyword = action_entity
             if self.lookup_keyword != keyword:  # reset lookup
                 self.lookup_keyword = keyword
@@ -535,9 +547,9 @@ class ReAct_Model(BasicRAG):
             else:
                 obs = f"(Result {self.lookup_cnt + 1} / {len(self.lookup_list)}) " + self.lookup_list[self.lookup_cnt]
                 self.lookup_cnt += 1
-        elif action_type =='finish':
+        elif action_type == 'finish':
             done = True
-        
+
         elif action_type == 'think':
             obs = "Nice thought."
         else:
@@ -552,18 +564,20 @@ class ReAct_Model(BasicRAG):
         self.lookup_list = None  # list of paragraphs containing current lookup keyword
         self.lookup_cnt = None  # current lookup index
         search_query = question
-        instruct_exps = self.instruction + self.examples_text 
+        instruct_exps = self.instruction + self.examples_text
         input_prompt = instruct_exps + f"Question: {search_query}\n"
-        
+
         reasoning_path = []
-        for iter_num in range(1, self.args.max_iter+1):
+        for iter_num in range(1, self.args.max_iter + 1):
             messages = [
                 {"role": "system", "content": ''},
                 {"role": "user", "content": input_prompt + f"Thought {iter_num}:"}
             ]
             thought_action, _ = self.generator.generate(
                 messages,
-                self.generate_stopping_criteria([f"\n\nObservation {iter_num}:", f"\nObservation {iter_num}:", f"Observation {iter_num}:", f"Observation {iter_num}: ", f"\nObservation {iter_num}: "]),
+                self.generate_stopping_criteria(
+                    [f"\n\nObservation {iter_num}:", f"\nObservation {iter_num}:", f"Observation {iter_num}:",
+                     f"Observation {iter_num}: ", f"\nObservation {iter_num}: "]),
                 temperature=generation_temp
             )
             try:
@@ -580,29 +594,31 @@ class ReAct_Model(BasicRAG):
                     self.generate_stopping_criteria(["]\n", "]\n\n", " ]\n", " ]\n\n"]),
                     temperature=generation_temp
                 )
-            
+
             thought = thought.replace('\n', ' ').strip()
             action_text = self.clean_action(action).replace('\n', ' ').strip()
             action_text = self.extract_action_text(action_text)
-            
-            if action_text: # if the action text is valid
+
+            if action_text:  # if the action text is valid
                 action_type, action_entity, docs, ranked_list, obs, done = self.get_observation(action_text)
                 obs = obs.replace('\\n', ' ').strip() if obs else None
-                
+
                 if action_type == 'search':
-                    step_entry = {'think': thought, 'action_type': action_type, 'search_query': action_entity, 'docs': docs}
+                    step_entry = {'think': thought, 'action_type': action_type, 'search_query': action_entity,
+                                  'docs': docs}
                     if ranked_list is not None:
                         step_entry['ranked_list'] = ranked_list
                     reasoning_path.append(step_entry)
                 elif action_type == 'lookup':
-                    reasoning_path.append({'think': thought, 'action_type': action_type, 'entity': action_entity, 'observation': obs})
+                    reasoning_path.append(
+                        {'think': thought, 'action_type': action_type, 'entity': action_entity, 'observation': obs})
                 elif action_type == 'finish':
                     reasoning_path.append({'think': thought, 'prediction': action_entity})
                     pred_answer = action_entity
-                
+
                 if done or (iter_num == self.args.max_iter):
                     break
-                
+
                 current_step_text = self.current_step_template.format(
                     iter_num=iter_num,
                     think=thought,
@@ -615,7 +631,7 @@ class ReAct_Model(BasicRAG):
         if action_type != 'finish':
             messages = [
                 {"role": "system", "content": ''},
-                {"role": "user", "content": input_prompt + f"Action {iter_num+1}: Finish["}
+                {"role": "user", "content": input_prompt + f"Action {iter_num + 1}: Finish["}
             ]
             output_text, _ = self.generator.generate(
                 messages,
@@ -624,8 +640,9 @@ class ReAct_Model(BasicRAG):
             )
             pred_answer = output_text[:-1]
             reasoning_path.append({'think': '', 'prediction': pred_answer})
-        
+
         return reasoning_path, pred_answer
+
 
 class SearchO1_Model(BasicRAG):
     def __init__(self, device, args):
@@ -639,7 +656,7 @@ class SearchO1_Model(BasicRAG):
         # max_iter from args (default 10) for instruction and loop limit
         self.max_iter = getattr(args, 'max_iter', 10)
         self.instruction = get_multiqa_search_o1_instruction(self.max_iter)
-        # 
+        #
         self.answer_template = '\\boxed{answer}'
         self.current_step_template = '\n{think}\n<|begin_search_query|>{search_query}<|end_search_query|>\n<|begin_search_result|>{search_result}<|end_search_result|>\n'
 
@@ -652,11 +669,11 @@ class SearchO1_Model(BasicRAG):
         pattern = re.compile(rf"{re.escape(self.BEGIN_SEARCH_QUERY)}(.*?){re.escape(self.END_SEARCH_QUERY)}", re.DOTALL)
         matches = pattern.findall(text)
         return matches[0] if matches else None
-    
+
     def get_search_results(self, text: str) -> str:
         match = re.search(r"\*\*Final Information\*\*\s*(.*)", text, re.DOTALL)
         return match.group(1).replace("\n", " ").strip() if match else None
-    
+
     def get_last_think(self, text: str) -> str:
         match = re.search(r"^(.*?)\\boxed\{.*?\}", text, re.DOTALL)
         return match.group(1).strip() if match else None
@@ -676,7 +693,7 @@ class SearchO1_Model(BasicRAG):
     def inference(self, question, generation_temp=0.7, qid=None):
         input_prompt = self.instruction + get_task_instruction_openqa(question)
         messages = [{"role": "user", "content": input_prompt}]
-        
+
         reasoning_path = []
         for idx in range(self.args.max_iter):
             # -- One step generation
@@ -685,12 +702,14 @@ class SearchO1_Model(BasicRAG):
                 self.generator.searcho1_stopping_criteria,
                 temperature=generation_temp
             )
-            
-            if (output[-1].item() in self.generator.curr_eos) or (idx+1 == self.args.max_iter):
-                break # Don't perform another retrieval or prompt construction
-            
+
+            if (output[-1].item() in self.generator.curr_eos) or (idx + 1 == self.args.max_iter):
+                break  # Don't perform another retrieval or prompt construction
+
             # -- Extract info
-            tmp_think = self.get_reasoning_think(output_text).replace("\n", ' ').replace("\n\n", ' ') if self.get_reasoning_think(output_text) else ''
+            tmp_think = self.get_reasoning_think(output_text).replace("\n", ' ').replace("\n\n",
+                                                                                         ' ') if self.get_reasoning_think(
+                output_text) else ''
             tmp_query = self.get_search_query(output_text)
             if tmp_query:
                 search_docs, ranked_list = self._search_for_step(tmp_query, qid=qid)
@@ -701,7 +720,7 @@ class SearchO1_Model(BasicRAG):
             if ranked_list is not None:
                 step_entry['ranked_list'] = ranked_list
             reasoning_path.append(step_entry)
-            
+
             # -- Reason-in-docs
             if self.with_reason_in_documents:
                 rid_output_text = self.reason_in_documents(reasoning_path, tmp_query, docs_text)
@@ -709,7 +728,7 @@ class SearchO1_Model(BasicRAG):
                 search_result_txt = rid_output_text
             else:
                 search_result_txt = docs_text
-            
+
             # -- Create new input prompt
             current_step_text = self.current_step_template.format(
                 think=tmp_think,
@@ -725,6 +744,7 @@ class SearchO1_Model(BasicRAG):
 
         return reasoning_path, pred_answer
 
+
 class SelfAsk_Model(BasicRAG):
     def __init__(self, device, args):
         super().__init__(device, args)
@@ -732,23 +752,23 @@ class SelfAsk_Model(BasicRAG):
         self.system_prompt = SELF_ASK_PROMPT_MULTI_HOP
         self.user_prompt = "{documents}Quesiton: {question}\nAre follow up questions needed here: Yes.\n"
         self.FOLLOW_UP_PATTERN = r"Follow up:.*\n"
-    
+
     def documents2string(self, retrieval_result):
         format_reference = ""
         for idx, doc_item in enumerate(retrieval_result):
             content = doc_item["contents"]
             title = content.split("\n")[0]
             text = "\n".join(content.split("\n")[1:])
-            format_reference += f"Context{idx+1}: {text}\n"
+            format_reference += f"Context{idx + 1}: {text}\n"
 
         return format_reference
-    
+
     def extract_follow_up(self, text: str) -> str:
         match = re.search(r'Follow up:\s*(.*?)\nIntermediate answer:', text, re.DOTALL)
         if match:
             return match.group(1).strip()
         return ""
-        
+
     def extract_intermediate(self, text: str) -> str:
         match = re.search(r'(.*?)(?:Follow up:|So the final answer is:)', text, re.DOTALL)
         if match:
@@ -767,12 +787,12 @@ class SelfAsk_Model(BasicRAG):
 
     def inference(self, question, generation_temp=0.7, qid=None):
         reasoning_path, text = [], ""
-        
+
         # Initial retrieval
         search_query = question
         cur_search_docs, ranked_list_0 = self._search_for_step(search_query, qid=qid)
         user_input_prompt = self.user_prompt.format(
-            documents = self.documents2string(cur_search_docs),
+            documents=self.documents2string(cur_search_docs),
             question=question
         )
         messages = [
@@ -790,13 +810,13 @@ class SelfAsk_Model(BasicRAG):
                 self.generator.selfask_stopping_criteria,
                 temperature=generation_temp
             )
-            
+
             if ("So the final answer is:" in output_text):
                 text += output_text
                 break
-            if (output[-1].item() in self.generator.curr_eos) or (idx+1 == self.args.max_iter):
-                break # Don't perform another retrieval or prompt construction
-        
+            if (output[-1].item() in self.generator.curr_eos) or (idx + 1 == self.args.max_iter):
+                break  # Don't perform another retrieval or prompt construction
+
             intermediate_ans = self.extract_intermediate(output_text)
             search_query = self.extract_follow_up(output_text)
             if search_query:
@@ -809,29 +829,29 @@ class SelfAsk_Model(BasicRAG):
             if ranked_list is not None:
                 step_entry['ranked_list'] = ranked_list
             reasoning_path.append(step_entry)
-            
+
             if idx == 0:
                 text += f"Follow up: {search_query}\nIntermediate answer: "
             else:
                 text += f"{intermediate_ans}\nFollow up: {search_query}\nIntermediate answer: "
-            
+
             user_input_prompt = self.user_prompt.format(
-                documents = self.documents2string(unq_tmp_doc),
+                documents=self.documents2string(unq_tmp_doc),
                 question=question
             ) + text
             messages = [
                 {"role": "system", "content": self.system_prompt},
                 {"role": "user", "content": user_input_prompt}
             ]
-        
+
         # Regenerate the last sentence if it is needed
         if "So the final answer is:" not in output_text:
             text += f"{output_text}.\nSo the final answer is: "
-            
+
             tmp_docs = [doc for step in reasoning_path for doc in step['docs']]
             unq_tmp_doc = self.get_unique_docs(tmp_docs)
             user_input_prompt = self.user_prompt.format(
-                documents = self.documents2string(unq_tmp_doc),
+                documents=self.documents2string(unq_tmp_doc),
                 question=question
             ) + text
             messages = [
@@ -839,9 +859,10 @@ class SelfAsk_Model(BasicRAG):
                 {"role": "user", "content": user_input_prompt}
             ]
             output_text, _ = self.generator.generate(messages)
-            pred_answer = self.extract_final_answer(output_text) if self.extract_final_answer(output_text) else output_text
+            pred_answer = self.extract_final_answer(output_text) if self.extract_final_answer(
+                output_text) else output_text
             reasoning_path.append({'think': output_text, 'answer': pred_answer})
-            
+
         else:
             intermediate_ans = self.extract_intermediate(output_text)
             pred_answer = self.extract_final_answer(output_text)
