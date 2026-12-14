@@ -1,0 +1,2 @@
+To use this code first git clone the following repository: https://github.com/mahta-r/total-recall-qa. 
+Then in c5_task_evaluation code, modify the code files according to the files within this github.
